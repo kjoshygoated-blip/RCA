@@ -3,7 +3,7 @@ package dev.kartik.recorder;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
-/** Small helper to show messages in game from any thread. */
+/** Small helper to show messages in game from any thread (26.x names). */
 final class Msg {
     private Msg() {}
 
@@ -12,7 +12,7 @@ final class Msg {
         Minecraft mc = Minecraft.getInstance();
         mc.execute(() -> {
             if (mc.player != null) {
-                mc.player.displayClientMessage(Component.literal(text), true);
+                mc.player.sendOverlayMessage(Component.literal(text));
             }
         });
     }
@@ -22,7 +22,7 @@ final class Msg {
         Minecraft mc = Minecraft.getInstance();
         mc.execute(() -> {
             if (mc.player != null) {
-                mc.player.displayClientMessage(Component.literal(text), false);
+                mc.player.sendSystemMessage(Component.literal(text));
             }
         });
     }
