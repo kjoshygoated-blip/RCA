@@ -11,14 +11,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-/** Records the Minecraft window by running ffmpeg (gdigrab) and stops it cleanly. */
+/**
+ * Records the Minecraft window (and system sound) by running ffmpeg, and stops it cleanly.
+ * Output: KartikRecording_<time>.mp4 (video + sound) and KartikRecording_<time>.wav (sound only).
+ */
 final class Recorder {
     private Recorder() {}
 
     private record Region(int x, int y, int w, int h) {}
 
     private static volatile Process process;
-    private static volatile Path currentFile;
+    private static volatile Path currentMp4;
+    private static volatile Path currentWav;
+    private static volatile boolean currentHasAudio;
     private static volatile boolean recording;
     private static volatile boolean busy;
 
@@ -65,33 +70,65 @@ final class Recorder {
 
     private static void doStart(Region region) {
         try {
-            Path out = Config.outputDir().resolve("KartikRecording_"
-                    + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")) + ".mp4");
+            String base = "KartikRecording_"
+                    + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"));
+            Path dir = Config.outputDir();
+            Path mp4 = dir.resolve(base + ".mp4");
+            Path wav = dir.resolve(base + ".wav");
 
-            Process p = launch(region, out, FFmpegManager.encoder());
-            if (p == null && !FFmpegManager.encoder().equals("libx264")) {
-                // GPU encoder failed - fall back to the CPU encoder.
-                FFmpegManager.useSoftwareEncoder();
-                p = launch(region, out, "libx264");
+            String enc = FFmpegManager.encoder();
+            String audio = FFmpegManager.audioDevice();
+
+            // Try the best setup first, then fall back step by step.
+            List<String[]> tries = new ArrayList<>();
+            tries.add(new String[]{enc, audio});
+            if (!enc.equals("libx264")) tries.add(new String[]{"libx264", audio});
+            if (audio != null) {
+                tries.add(new String[]{enc, null});
+                if (!enc.equals("libx264")) tries.add(new String[]{"libx264", null});
             }
+
+            Process p = null;
+            String usedEnc = null;
+            String usedAudio = null;
+            for (String[] t : tries) {
+                p = launch(region, mp4, wav, t[0], t[1]);
+                if (p != null) {
+                    usedEnc = t[0];
+                    usedAudio = t[1];
+                    break;
+                }
+            }
+
             if (p == null) {
                 Msg.chat("\u00a7c[Kartik Recorder] Could not start recording. See kartik-recorder/last-recording.log in your instance folder.");
                 return;
             }
+            if (!usedEnc.equals(enc)) FFmpegManager.useSoftwareEncoder();
+
             process = p;
-            currentFile = out;
+            currentMp4 = mp4;
+            currentWav = wav;
+            currentHasAudio = usedAudio != null;
             recording = true;
-            Msg.overlay("\u00a7c\u25cf Recording... \u00a7fpress K to stop");
+
+            if (audio != null && usedAudio == null) {
+                Msg.chat("\u00a7e[Kartik Recorder] The sound device would not start, so this recording has no sound.");
+            }
+            Msg.overlay(usedAudio != null
+                    ? "\u00a7c\u25cf Recording with sound... \u00a7fpress K to stop"
+                    : "\u00a7c\u25cf Recording (no sound)... \u00a7fpress K to stop");
         } catch (Exception e) {
             Msg.chat("\u00a7c[Kartik Recorder] Error: " + e.getMessage());
         }
     }
 
     /** Starts ffmpeg; returns null if it died right away. */
-    private static Process launch(Region r, Path out, String encoder) throws Exception {
+    private static Process launch(Region r, Path mp4, Path wav, String encoder, String audio) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add(FFmpegManager.exe());
         cmd.addAll(List.of("-y", "-hide_banner",
+                "-thread_queue_size", "1024",
                 "-f", "gdigrab",
                 "-framerate", String.valueOf(Config.fps),
                 "-draw_mouse", "0",
@@ -99,8 +136,20 @@ final class Recorder {
                 "-offset_y", String.valueOf(r.y()),
                 "-video_size", r.w() + "x" + r.h(),
                 "-i", "desktop"));
-        cmd.addAll(encoderArgs(encoder));
-        cmd.addAll(List.of("-pix_fmt", "yuv420p", "-movflags", "+faststart", out.toString()));
+
+        if (audio != null) {
+            cmd.addAll(List.of("-thread_queue_size", "1024", "-f", "dshow", "-i", "audio=" + audio));
+            // Output 1: video + sound
+            cmd.addAll(List.of("-map", "0:v", "-map", "1:a"));
+            cmd.addAll(encoderArgs(encoder));
+            cmd.addAll(List.of("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+                    "-af", "aresample=async=1", "-movflags", "+faststart", mp4.toString()));
+            // Output 2: sound only
+            cmd.addAll(List.of("-map", "1:a", "-c:a", "pcm_s16le", "-af", "aresample=async=1", wav.toString()));
+        } else {
+            cmd.addAll(encoderArgs(encoder));
+            cmd.addAll(List.of("-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4.toString()));
+        }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.environment().put("__COMPAT_LAYER", "HIGHDPIAWARE"); // correct capture size on scaled displays
@@ -109,6 +158,8 @@ final class Recorder {
         Process p = pb.start();
 
         if (p.waitFor(1500, TimeUnit.MILLISECONDS)) {
+            Files.deleteIfExists(mp4);
+            Files.deleteIfExists(wav);
             return null; // exited immediately = failed
         }
         return p;
@@ -130,13 +181,18 @@ final class Recorder {
         Msg.overlay("\u00a7eSaving video...");
         Thread t = new Thread(() -> {
             try {
-                Path file = currentFile;
+                Path mp4 = currentMp4;
+                Path wav = currentWav;
+                boolean hadAudio = currentHasAudio;
                 finish();
                 recording = false;
-                if (file != null && Files.exists(file) && Files.size(file) > 0) {
+                if (mp4 != null && Files.exists(mp4) && Files.size(mp4) > 0) {
                     Msg.overlay("\u00a7a\u2713 Recording saved!");
-                    Msg.chat("\u00a7a[Kartik Recorder] Saved: \u00a7f" + file.getFileName()
-                            + " \u00a77(in " + file.getParent().getFileName() + ")");
+                    String where = " \u00a77(in " + mp4.getParent().getFileName() + ")";
+                    Msg.chat("\u00a7a[Kartik Recorder] Saved video: \u00a7f" + mp4.getFileName() + where);
+                    if (hadAudio && wav != null && Files.exists(wav) && Files.size(wav) > 0) {
+                        Msg.chat("\u00a7a[Kartik Recorder] Saved sound: \u00a7f" + wav.getFileName());
+                    }
                 } else {
                     Msg.chat("\u00a7c[Kartik Recorder] The video was not saved. See kartik-recorder/last-recording.log in your instance folder.");
                 }
@@ -151,7 +207,7 @@ final class Recorder {
         t.start();
     }
 
-    /** Tells ffmpeg to quit ("q") so the mp4 is finished properly. */
+    /** Tells ffmpeg to quit ("q") so the mp4 and wav are finished properly. */
     private static void finish() throws Exception {
         Process p = process;
         process = null;
