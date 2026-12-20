@@ -21,8 +21,11 @@ public class KartikRecorderClient implements ClientModInitializer {
             boolean pressed = down && !wasDown;
             wasDown = down;
 
-            // Only react in a world, and not while a menu or chat is open (so typing "k" is safe).
-            if (pressed && client.player != null && client.screen == null) {
+            // When you are playing (no menu or chat open) Minecraft hides and locks the mouse.
+            // So "mouse locked" means it is safe to react to K (typing "k" in chat does nothing).
+            boolean playing = GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR) == GLFW.GLFW_CURSOR_DISABLED;
+
+            if (pressed && playing && client.player != null) {
                 Recorder.toggle();
             }
         });
