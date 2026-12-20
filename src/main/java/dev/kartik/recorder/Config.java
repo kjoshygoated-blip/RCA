@@ -17,6 +17,7 @@ final class Config {
     static int quality = 17;          // lower = better quality / bigger file (CRF / CQ)
     static String encoder = "auto";   // auto, libx264, h264_nvenc, h264_amf, h264_qsv
     static String outputFolder = "";  // empty = the instance folder itself
+    static String audioDevice = "auto"; // auto, none, or the exact Windows recording device name
 
     static Path gameDir() {
         return FabricLoader.getInstance().getGameDir();
@@ -48,14 +49,16 @@ final class Config {
             quality = clamp(parse(p.getProperty("quality"), 17), 10, 35);
             encoder = p.getProperty("encoder", "auto").trim();
             outputFolder = p.getProperty("output_folder", "").trim();
+            audioDevice = p.getProperty("audio_device", "auto").trim();
 
             p.setProperty("fps", String.valueOf(fps));
             p.setProperty("quality", String.valueOf(quality));
             p.setProperty("encoder", encoder);
             p.setProperty("output_folder", outputFolder);
+            p.setProperty("audio_device", audioDevice);
             Files.createDirectories(file.getParent());
             try (OutputStream out = Files.newOutputStream(file)) {
-                p.store(out, "Kartik Recorder - fps, quality (lower=better, 10-35), encoder (auto/libx264/h264_nvenc/h264_amf/h264_qsv), output_folder (empty = instance folder)");
+                p.store(out, "Kartik Recorder - fps, quality (lower=better, 10-35), encoder (auto/libx264/h264_nvenc/h264_amf/h264_qsv), output_folder (empty = instance folder), audio_device (auto/none/exact device name)");
             }
         } catch (Exception e) {
             System.err.println("[KartikRecorder] Could not load config: " + e);
