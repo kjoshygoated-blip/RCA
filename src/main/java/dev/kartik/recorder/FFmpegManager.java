@@ -6,10 +6,12 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
@@ -26,12 +28,14 @@ final class FFmpegManager {
     private static volatile boolean working;
     private static volatile String error;
     private static volatile String encoder = "libx264";
+    private static volatile String audioDevice;
 
     static boolean ready() { return exe != null; }
     static boolean working() { return working; }
     static String error() { return error; }
     static String exe() { return exe; }
     static String encoder() { return encoder; }
+    static String audioDevice() { return audioDevice; }
     static void useSoftwareEncoder() { encoder = "libx264"; }
 
     static synchronized void init() {
@@ -63,8 +67,13 @@ final class FFmpegManager {
             }
 
             chooseEncoder();
-            System.out.println("[KartikRecorder] ffmpeg ready: " + exe + " encoder: " + encoder);
+            findAudioDevice();
+            System.out.println("[KartikRecorder] ffmpeg ready: " + exe + " encoder: " + encoder + " audio: " + audioDevice);
             Msg.chat("\u00a7a[Kartik Recorder] Ready! Press K in your world to record.");
+            if (audioDevice == null && !Config.audioDevice.equalsIgnoreCase("none")) {
+                Msg.chat("\u00a7e[Kartik Recorder] No system-sound device found, so videos will have no sound. "
+                        + "Turn on \"Stereo Mix\" in Windows Sound settings (Recording tab), then restart the game.");
+            }
         } catch (Exception e) {
             error = String.valueOf(e.getMessage());
             System.err.println("[KartikRecorder] FFmpeg setup failed: " + e);
@@ -149,5 +158,57 @@ final class FFmpegManager {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private static void findAudioDevice() {
+        String want = Config.audioDevice;
+        if (want.equalsIgnoreCase("none")) {
+            audioDevice = null;
+            return;
+        }
+        if (!want.isBlank() && !want.equalsIgnoreCase("auto")) {
+            audioDevice = want;
+            return;
+        }
+        List<String> devices = listAudioDevices();
+        try {
+            Files.writeString(Config.workDir().resolve("audio-devices.txt"), String.join("\n", devices));
+        } catch (IOException ignored) {
+        }
+        String[] prefer = {"stereo mix", "what u hear", "wave out", "virtual-audio-capturer",
+                "loopback", "cable output", "vb-audio"};
+        for (String key : prefer) {
+            for (String d : devices) {
+                if (d.toLowerCase().contains(key)) {
+                    audioDevice = d;
+                    return;
+                }
+            }
+        }
+        audioDevice = null;
+    }
+
+    private static List<String> listAudioDevices() {
+        List<String> out = new ArrayList<>();
+        try {
+            Process p = new ProcessBuilder(exe, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy")
+                    .redirectErrorStream(true)
+                    .start();
+            String text = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            p.waitFor(15, TimeUnit.SECONDS);
+            boolean inAudio = false;
+            for (String line : text.split("\\R")) {
+                if (line.contains("DirectShow audio devices")) { inAudio = true; continue; }
+                if (line.contains("DirectShow video devices")) { inAudio = false; continue; }
+                if (line.contains("Alternative name")) continue;
+                int a = line.indexOf('"');
+                int b = a < 0 ? -1 : line.indexOf('"', a + 1);
+                if (a < 0 || b <= a) continue;
+                boolean isAudio = line.contains("(audio)") || (inAudio && !line.contains("(video)"));
+                if (isAudio) out.add(line.substring(a + 1, b));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 }
