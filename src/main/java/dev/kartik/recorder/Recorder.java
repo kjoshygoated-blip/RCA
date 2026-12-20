@@ -117,7 +117,6 @@ final class Recorder {
         List<String> cmd = new ArrayList<>();
         cmd.add(FFmpegManager.exe());
         cmd.addAll(List.of("-y", "-hide_banner",
-                "-thread_queue_size", "1024",
                 "-f", "gdigrab",
                 "-framerate", String.valueOf(Config.fps),
                 "-draw_mouse", "0"));
@@ -135,7 +134,7 @@ final class Recorder {
         List<String> videoFilter = List.of("-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2");
 
         if (audio != null) {
-            cmd.addAll(List.of("-thread_queue_size", "1024", "-f", "dshow", "-i", "audio=" + audio));
+            cmd.addAll(List.of("-f", "dshow", "-i", "audio=" + audio));
             // Output 1: video + sound
             cmd.addAll(List.of("-map", "0:v", "-map", "1:a"));
             cmd.addAll(videoFilter);
