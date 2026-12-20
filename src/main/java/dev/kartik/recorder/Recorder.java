@@ -1,7 +1,5 @@
 package dev.kartik.recorder;
 
-import org.lwjgl.glfw.GLFW;
-
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,13 +10,11 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Records the Minecraft window (and system sound) by running ffmpeg, and stops it cleanly.
+ * Records the screen (and system sound) by running ffmpeg, and stops it cleanly.
  * Output: KartikRecording_<time>.mp4 (video + sound) and KartikRecording_<time>.wav (sound only).
  */
 final class Recorder {
     private Recorder() {}
-
-    private record Region(int x, int y, int w, int h) {}
 
     private static volatile Process process;
     private static volatile Path currentMp4;
@@ -49,17 +45,10 @@ final class Recorder {
             return;
         }
 
-        // Window position/size must be read on the main (render) thread.
-        long window = GLFW.glfwGetCurrentContext();
-        int[] x = new int[1], y = new int[1], w = new int[1], h = new int[1];
-        GLFW.glfwGetWindowPos(window, x, y);
-        GLFW.glfwGetFramebufferSize(window, w, h);
-        Region region = new Region(x[0], y[0], w[0] & ~1, h[0] & ~1); // x264 needs even sizes
-
         busy = true;
         Thread t = new Thread(() -> {
             try {
-                doStart(region);
+                doStart();
             } finally {
                 busy = false;
             }
@@ -68,7 +57,7 @@ final class Recorder {
         t.start();
     }
 
-    private static void doStart(Region region) {
+    private static void doStart() {
         try {
             String base = "KartikRecording_"
                     + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"));
@@ -92,7 +81,7 @@ final class Recorder {
             String usedEnc = null;
             String usedAudio = null;
             for (String[] t : tries) {
-                p = launch(region, mp4, wav, t[0], t[1]);
+                p = launch(mp4, wav, t[0], t[1]);
                 if (p != null) {
                     usedEnc = t[0];
                     usedAudio = t[1];
@@ -124,29 +113,39 @@ final class Recorder {
     }
 
     /** Starts ffmpeg; returns null if it died right away. */
-    private static Process launch(Region r, Path mp4, Path wav, String encoder, String audio) throws Exception {
+    private static Process launch(Path mp4, Path wav, String encoder, String audio) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add(FFmpegManager.exe());
         cmd.addAll(List.of("-y", "-hide_banner",
                 "-thread_queue_size", "1024",
                 "-f", "gdigrab",
                 "-framerate", String.valueOf(Config.fps),
-                "-draw_mouse", "0",
-                "-offset_x", String.valueOf(r.x()),
-                "-offset_y", String.valueOf(r.y()),
-                "-video_size", r.w() + "x" + r.h(),
-                "-i", "desktop"));
+                "-draw_mouse", "0"));
+
+        // Optional capture area from the config; otherwise the whole screen.
+        if (Config.captureWidth > 0 && Config.captureHeight > 0) {
+            cmd.addAll(List.of(
+                    "-offset_x", String.valueOf(Config.captureX),
+                    "-offset_y", String.valueOf(Config.captureY),
+                    "-video_size", (Config.captureWidth & ~1) + "x" + (Config.captureHeight & ~1)));
+        }
+        cmd.addAll(List.of("-i", "desktop"));
+
+        // x264 needs even width/height, so trim a pixel if the size is odd.
+        List<String> videoFilter = List.of("-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2");
 
         if (audio != null) {
             cmd.addAll(List.of("-thread_queue_size", "1024", "-f", "dshow", "-i", "audio=" + audio));
             // Output 1: video + sound
             cmd.addAll(List.of("-map", "0:v", "-map", "1:a"));
+            cmd.addAll(videoFilter);
             cmd.addAll(encoderArgs(encoder));
             cmd.addAll(List.of("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
                     "-af", "aresample=async=1", "-movflags", "+faststart", mp4.toString()));
             // Output 2: sound only
             cmd.addAll(List.of("-map", "1:a", "-c:a", "pcm_s16le", "-af", "aresample=async=1", wav.toString()));
         } else {
+            cmd.addAll(videoFilter);
             cmd.addAll(encoderArgs(encoder));
             cmd.addAll(List.of("-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4.toString()));
         }
