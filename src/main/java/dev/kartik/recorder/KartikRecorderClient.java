@@ -1,11 +1,14 @@
 package dev.kartik.recorder;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import org.lwjgl.glfw.GLFW;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.resources.Identifier;
 
 public class KartikRecorderClient implements ClientModInitializer {
-    private boolean wasDown = false;
+    private static KeyMapping recordKey;
 
     @Override
     public void onInitializeClient() {
@@ -13,20 +16,18 @@ public class KartikRecorderClient implements ClientModInitializer {
         FFmpegManager.init(); // finds or downloads ffmpeg in the background
         Runtime.getRuntime().addShutdownHook(new Thread(Recorder::shutdown));
 
+        KeyMapping.Category category = KeyMapping.Category.register(
+                Identifier.fromNamespaceAndPath("kartik-recorder", "main"));
+
+        recordKey = KeyMappingHelper.registerKeyMapping(
+                new KeyMapping("key.kartik-recorder.record", InputConstants.KEY_K, category));
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            long window = GLFW.glfwGetCurrentContext();
-            if (window == 0L) return;
-
-            boolean down = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_K) == GLFW.GLFW_PRESS;
-            boolean pressed = down && !wasDown;
-            wasDown = down;
-
-            // When you are playing (no menu or chat open) Minecraft hides and locks the mouse.
-            // So "mouse locked" means it is safe to react to K (typing "k" in chat does nothing).
-            boolean playing = GLFW.glfwGetInputMode(window, GLFW.GLFW_CURSOR) == GLFW.GLFW_CURSOR_DISABLED;
-
-            if (pressed && playing && client.player != null) {
-                Recorder.toggle();
+            // consumeClick() is true once per press, and not while a menu or chat is open.
+            while (recordKey.consumeClick()) {
+                if (client.player != null) {
+                    Recorder.toggle();
+                }
             }
         });
     }
